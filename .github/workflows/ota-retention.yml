@@ -81,13 +81,18 @@ jobs:
           gh release download "$tag" --repo "$EXPECTED_REPO" --pattern "$apk" --dir "$work"
           printf '%s  %s\n' "${digest#sha256:}" "$work/$apk" | sha256sum --check
 
-          build_tools="$(find "${ANDROID_HOME:?}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          "$build_tools/apksigner" verify --print-certs "$work/$apk" > "$work/signers.txt"
-          mapfile -t signers < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p' "$work/signers.txt")
-          [[ "${#signers[@]}" == 1 && "${signers[0],,}" == "$SIGNER_SHA256" ]]
+          build_tools="${ANDROID_HOME:?}/build-tools/36.0.0"
+          if [[ ! -x "$build_tools/apksigner" || ! -x "$build_tools/aapt2" ]]; then
+            sdkmanager "build-tools;36.0.0"
+          fi
+          "$build_tools/apksigner" verify --verbose --print-certs "$work/$apk" > "$work/signers.txt"
+          actual="$(awk -F': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$work/signers.txt" | sort -u)"
+          [[ "$actual" == "$SIGNER_SHA256" ]] || { echo "::error::Original certificate mismatch"; exit 1; }
+          echo "Original certificate verified"
           "$build_tools/aapt2" dump badging "$work/$apk" > "$work/badging.txt"
-          version_name="$(sed -nE "s/^package: .*versionName='([^']+)'.*/\1/p" "$work/badging.txt")"
-          [[ "$version_name" == "${tag#v}" ]]
+          grep -Fq "name='bg.jmelche.oktaxi.carbon'" "$work/badging.txt" || { echo "::error::Package mismatch"; exit 1; }
+          grep -Fq "versionName='${tag#v}'" "$work/badging.txt" || { echo "::error::Version mismatch"; exit 1; }
+          echo "APK identity verified"
 
           if [[ "$EVENT_NAME" != release || "$tag" == "$BASE_VERSION" ]]; then
             echo "Preview only. Release tags that would be removed:"
